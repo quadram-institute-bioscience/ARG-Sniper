@@ -5,6 +5,7 @@ nextflow.enable.dsl=2
 
 // Analyse a genome with KARGA
 process karga {
+    tag "${sample_name}"
     container "${params.container__karga}"
     publishDir params.OUTPUT, mode: 'copy'
 

@@ -5,6 +5,7 @@ nextflow.enable.dsl=2
 
 // Align a genome with ariba
 process ariba_run {
+    tag "${sample_name}"
     container "${params.container__ariba}"
     publishDir params.OUTPUT, mode: 'copy'
 
@@ -27,6 +28,7 @@ process ariba_run {
 
 // Summarise ariba results
 process ariba_summary {
+    tag "${sample_name}"
     container "${params.container__ariba}"
     publishDir params.OUTPUT, mode: 'copy'
 

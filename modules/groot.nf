@@ -5,6 +5,7 @@ nextflow.enable.dsl=2
 
 // Align a genome with groot
 process groot_align {
+    tag "${sample_name}"
     container "${params.container__groot}"
     publishDir params.OUTPUT, mode: 'copy'
 

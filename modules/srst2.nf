@@ -5,8 +5,7 @@ nextflow.enable.dsl=2
 
 // Align a genome with SRST2
 process srst2 {
-    maxRetries 5
-    errorStrategy { task.exitStatus in [140, 143] ? 'retry' : 'terminate' }
+    tag "${sample_name}"
     container "${params.container__srst2}"
     publishDir params.OUTPUT, mode: 'copy'
 
