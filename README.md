@@ -31,7 +31,9 @@ for Singularity and Slurm.
 - Singularity
 - A Slurm cluster for the `qib` profile
 - Prepared databases and container images listed in `nextflow.config`
-- Python 3 with Pandas for the summary process
+- Python 3 with Pandas and Click for the summary process (`container__summary`)
+- R with `optparse` for the MAPSTAT filter, which runs in the KMA container
+  (`container__kma`)
 
 The pipeline is not limited to the bundled QIB paths in the configuration;
 database and container paths can be overridden with command-line parameters or
@@ -86,20 +88,47 @@ parameters include:
 | `work_dir` | Nextflow work directory | `./work` |
 | `groot_cov` | GROOT coverage threshold | `0.95` |
 | `kma_mrs` | KMA minimum relative score | `0.75` |
-| `mapstat_filter_args` | MAPSTAT filtering thresholds | configured in `nextflow.config` |
-| `NCPUS` | Default CPU allocation | `16` |
-| `MEM` | Default memory allocation | `128 GB` |
+| `mapstat_filter_args` | MAPSTAT filtering thresholds | see below |
 
-Tool-specific CPU, memory, and SRST2 wall-time settings are also defined in
-`nextflow.config`. The initial SRST2 allocation is:
+### MAPSTAT filter thresholds
 
-```text
-16 CPUs, 128 GB memory, 72 h wall time
-```
+By default, `mapstat_filter_args` keeps only high-confidence ARGprofiler/KMA hits:
 
-Confirm that `72 h` is permitted by the selected Slurm partition.
+| Option | Value | Meaning |
+|---|---|---|
+| `--min_confidence` | `high` | Lowest confidence tier reported (`high` or `medium`) |
+| `--min_frag` | `10` | Minimum fragment count |
+| `--read_id` | `0.95` | Read-to-reference identity must exceed this |
+| `--cons_id` | `0.95` | Consensus-to-reference identity must exceed this |
+| `--cons_min_depth` | `3` | Apply `--cons_id` only at or above this mean depth |
+| `--high_breadth` | `0.9` | Fraction of the gene covered must exceed this for `high` confidence |
+| `--breadth_ratio` | `0.85` | Observed/expected coverage breadth must exceed this |
+| `--spur_ratio` | `0.2` | Proportion of covered positions with unusually high depth must be below this |
 
-## Run locally or on a cluster
+Setting `mapstat_filter_args` replaces the whole string. Any option left out
+falls back to the default in `bin/mapstatFilters.R`, which may be less strict,
+so include every threshold you want to keep.
+
+### Resources
+
+CPU, memory, and wall-time settings are defined in the `process` block of
+`nextflow.config`, not as command-line parameters:
+
+| Process | CPUs | Memory | Wall time |
+|---|---|---|---|
+| `groot_align`, `ariba_run`, `karga`, `kma_align` | 8 | 32 GB | partition default |
+| `srst2` | 8 | 32 GB | 72 h |
+| `ariba_summary`, `mapstat_filter`, `summarize_results` | 2 | 8 GB | partition default |
+
+Tasks that exit with code 137, 140, or 143 (typically out of memory or killed by
+Slurm) are retried up to twice, with memory increasing to two and then three
+times the initial value. For any other error, running tasks finish and the
+pipeline then stops.
+
+The `qib` profile queues at most 45 jobs at a time. Confirm that `72 h` is
+permitted by the selected Slurm partition.
+
+## Run the pipeline
 
 Show the built-in help:
 
@@ -123,11 +152,17 @@ nextflow run main.nf \
   --metadata_file '/path/to/panARG_annotations.tsv'
 ```
 
-When using the QIB profile, submit through Nextflow's Slurm executor:
+The `qib` profile is the only profile provided. It submits tasks through Slurm
+to the `qib-compute` and `qib-service` queues and enables Singularity. To run
+with the default paths:
 
 ```bash
 nextflow run main.nf -profile qib
 ```
+
+Without `-profile qib`, tasks run on the local machine and Singularity is not
+enabled, so every tool must already be available on your `PATH`. To run
+elsewhere, add a profile for your own executor and container settings.
 
 The controller job and tool tasks have separate resource requests. The
 `job_submission.sh` script starts the Nextflow controller; tool processes are
@@ -192,13 +227,20 @@ Resume completed tasks:
 nextflow run main.nf -profile qib -resume
 ```
 
-The QIB configuration can generate:
+Add these flags to generate run reports:
 
-- `nextflow-benchmark-report.html`
-- `nextflow-trace.txt`
-- `nextflow-timeline.html`
+```bash
+nextflow run main.nf -profile qib -with-report -with-trace -with-timeline
+```
 
-The report and trace paths are based on `params.output`.
+| Flag | File |
+|---|---|
+| `-with-report` | `nextflow-benchmark-report.html` |
+| `-with-trace` | `nextflow-trace.txt` |
+| `-with-timeline` | `nextflow-timeline.html` |
+
+The file names are set in `nextflow.config`, and the files are written to the
+`output` directory. `job_submission.sh` already includes these flags.
 
 ## Output structure
 
@@ -219,6 +261,21 @@ results/
 └── summary/
     └── summary_<sample>.tsv
 ```
+
+### Summary table
+
+`summary_<sample>.tsv` has one gene per row and one column per tool that was
+run (for example, `groot_report_<sample>`). `1` means the tool reported the gene
+and `0` means it did not. Annotation columns from `metadata_file` are added to
+each gene.
+
+Two rules affect which genes appear:
+
+- KARGA hits are included only if at least 80% of the gene is covered. This
+  threshold is set in `bin/summarize_results.py`, not in `nextflow.config`.
+- Genes with no matching `userGeneName` in `metadata_file` are left out. They
+  remain in the individual tool reports, so use an annotation file built from
+  the same panARG version as the tool databases.
 
 ## Submit through `job_submission.sh`
 
@@ -249,10 +306,11 @@ trace, and timeline outputs.
   from the same KMA index prefix supplied by `argprofilerdb`. The prefix itself
   is not necessarily a file path, so the pipeline validates the refdata file
   and passes the prefix unchanged to KMA.
-- **Slurm time limit:** check the partition limit and adjust `srst2_time`, or
-  use a partition that permits the required wall time.
-- **Python/Pandas failure:** verify that Python and Pandas are available in the
-  summary environment/container used on the cluster.
+- **Slurm time limit:** check the partition limit and adjust `time` in the
+  `withName: 'srst2'` block of `nextflow.config`, or use a partition that
+  permits the required wall time.
+- **Python/Pandas/Click failure:** verify that Python, Pandas, and Click are
+  available in the summary environment/container used on the cluster.
 - **Re-run after changing parameters:** use `-resume` to reuse completed tasks,
   then verify that changed parameter-sensitive tasks are not cached.
 
